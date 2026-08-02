@@ -6,8 +6,10 @@
     "test": "node --test cloudflare/*.test.mjs scripts/*.test.mjs",
     "deploy:worker:free": "wrangler deploy --config wrangler.free.example.toml",
     "deploy:containers": "wrangler deploy --config wrangler.containers.example.toml",
+    "deploy:x-proxy": "wrangler deploy --config wrangler.x-proxy.toml",
     "dry-run:worker:free": "wrangler deploy --dry-run --config wrangler.free.example.toml",
-    "dry-run:containers": "wrangler deploy --dry-run --config wrangler.containers.example.toml"
+    "dry-run:containers": "wrangler deploy --dry-run --config wrangler.containers.example.toml",
+    "dry-run:x-proxy": "wrangler deploy --dry-run --config wrangler.x-proxy.toml"
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.3"
