@@ -14,6 +14,7 @@ const ALLOWED_METHODS = new Set([
 ]);
 const ALLOW_HEADER = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS";
 const UNSAFE_PATH_CHARACTERS = /[%\\?#\u0000-\u001F\u007F]/;
+const UNSAFE_REDIRECT_PATH_SEGMENTS = /(?:^|\/)\.{1,2}(?:\/|$)/;
 const REQUEST_HEADERS_TO_STRIP = Object.freeze([
   HEADER_NAMES.host,
   HEADER_NAMES.cookie,
@@ -162,6 +163,56 @@ export function buildUpstreamRequest(request, upstreamUrl) {
   return new Request(upstreamUrl, init);
 }
 
+export function rewriteRedirectResponse(response, request) {
+  if (response.status < 300 || response.status >= 400) {
+    return response;
+  }
+
+  const location = response.headers.get("location");
+  if (!location) {
+    return response;
+  }
+
+  const rawPath = location.split(/[?#]/, 1)[0];
+  if (
+    UNSAFE_PATH_CHARACTERS.test(rawPath) ||
+    UNSAFE_REDIRECT_PATH_SEGMENTS.test(rawPath)
+  ) {
+    return new Response("Bad gateway", { status: 502 });
+  }
+
+  let target;
+  try {
+    target = new URL(location, UPSTREAM_ORIGIN);
+  } catch {
+    return new Response("Bad gateway", { status: 502 });
+  }
+
+  const workerPath = `${API_PATH_PREFIX}${target.pathname}`;
+  if (
+    target.protocol !== "https:" ||
+    target.hostname !== "api.github.com" ||
+    target.port !== "" ||
+    !validateApiPath(workerPath)
+  ) {
+    return new Response("Bad gateway", { status: 502 });
+  }
+
+  const workerUrl = new URL(request.url);
+  workerUrl.protocol = "https:";
+  workerUrl.pathname = workerPath;
+  workerUrl.search = target.search;
+  workerUrl.hash = target.hash;
+
+  const headers = new Headers(response.headers);
+  headers.set("location", workerUrl.toString());
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export async function handleRequest(request, env, fetchImpl = fetch) {
   let requestUrl;
   try {
@@ -191,7 +242,14 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
     return notFoundResponse();
   }
 
-  return fetchImpl(buildUpstreamRequest(request, upstreamUrl));
+  try {
+    const upstreamResponse = await fetchImpl(
+      buildUpstreamRequest(request, upstreamUrl),
+    );
+    return rewriteRedirectResponse(upstreamResponse, request);
+  } catch {
+    return new Response("Bad gateway", { status: 502 });
+  }
 }
 
 export default {

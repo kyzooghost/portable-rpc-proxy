@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   buildUpstreamUrl,
   handleRequest,
+  rewriteRedirectResponse,
   validateApiPath,
 } from "./gh-api-proxy-worker.mjs";
 
@@ -313,4 +314,91 @@ test("allows every standard API method", async () => {
     assert.equal(response.status, 200, method);
     assert.equal(fetchCalled, true, method);
   }
+});
+
+test("rewrites an allowed API redirect back through the Worker", async () => {
+  const response = await handleRequest(
+    createRequest("/api/v3/user", { headers: { authorization: "token test-pat" } }),
+    {},
+    async () =>
+      new Response("redirect body", {
+        status: 307,
+        statusText: "Temporary redirect",
+        headers: {
+          location: "https://api.github.com/user?next=2",
+          "x-upstream": "kept",
+        },
+      }),
+  );
+
+  assert.equal(response.status, 307);
+  assert.equal(response.statusText, "Temporary redirect");
+  assert.equal(
+    response.headers.get("location"),
+    `${REQUEST_ORIGIN}/api/v3/user?next=2`,
+  );
+  assert.equal(response.headers.get("x-upstream"), "kept");
+  assert.equal(await response.text(), "redirect body");
+});
+
+test("rejects unsafe API redirects with a generic 502", async () => {
+  for (const location of [
+    "https://github.com/kyzooghost/xrep",
+    "http://api.github.com/user",
+    "https://api.github.com:444/user",
+    "https://api.github.com/../admin",
+    "https://api.github.com/..\\admin",
+  ]) {
+    const response = await handleRequest(
+      createRequest("/api/v3/user", {
+        headers: { authorization: "token test-pat" },
+      }),
+      {},
+      async () => new Response(null, { status: 302, headers: { location } }),
+    );
+
+    assert.equal(response.status, 502, location);
+    assert.equal(await response.text(), "Bad gateway", location);
+    assert.equal(response.headers.has("location"), false, location);
+  }
+});
+
+test("returns a generic 502 when the upstream fetch throws", async () => {
+  const response = await handleRequest(
+    createRequest("/api/v3/user", { headers: { authorization: "token test-pat" } }),
+    {},
+    async () => {
+      throw new Error("upstream failure details");
+    },
+  );
+
+  assert.equal(response.status, 502);
+  assert.equal(await response.text(), "Bad gateway");
+});
+
+test("preserves a valid upstream response status, headers, and body", async () => {
+  const response = await handleRequest(
+    createRequest("/api/v3/user", { headers: { authorization: "token test-pat" } }),
+    {},
+    async () =>
+      new Response("forbidden", {
+        status: 403,
+        headers: { "x-rate-limit-remaining": "0" },
+      }),
+  );
+
+  assert.equal(response.status, 403);
+  assert.equal(response.headers.get("x-rate-limit-remaining"), "0");
+  assert.equal(await response.text(), "forbidden");
+});
+
+test("returns unchanged non-redirect responses and redirects without a location", () => {
+  const request = createRequest("/api/v3/user", {
+    headers: { authorization: "token test-pat" },
+  });
+  const regular = new Response("ok", { status: 200 });
+  const noLocation = new Response("redirect", { status: 302 });
+
+  assert.equal(rewriteRedirectResponse(regular, request), regular);
+  assert.equal(rewriteRedirectResponse(noLocation, request), noLocation);
 });
