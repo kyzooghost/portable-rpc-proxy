@@ -1,0 +1,10 @@
+name = "git-proxy"
+main = "cloudflare/git-proxy-worker.mjs"
+compatibility_date = "2026-05-11"
+workers_dev = true
+
+[secrets]
+required = ["GIT_PROXY_PATH_TOKEN"]
+
+# First deploy can upload the secret with:
+# npx wrangler deploy --config wrangler.git-proxy.example.toml --secrets-file .env.cloudflare.git
