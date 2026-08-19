@@ -103,3 +103,73 @@ test("returns 405 with the allowed methods for unsupported methods", async () =>
   assert.equal(response.headers.get("allow"), "GET, HEAD, POST");
   assert.equal(fetchCalled, false);
 });
+
+test("forwards Git authentication and protocol headers while stripping proxy metadata", async () => {
+  const request = createRequest(REQUEST_URL, {
+    headers: {
+      authorization: "Basic git-credentials",
+      "git-protocol": "version=2",
+      accept: "application/x-git-upload-pack-advertisement",
+      "content-type": "application/x-git-upload-pack-request",
+      cookie: "session=secret",
+      host: "client.example",
+      "x-forwarded-for": "198.51.100.10",
+      "cf-ray": "ray-id",
+      "proxy-authorization": "Basic proxy-secret",
+    },
+  });
+  let upstreamRequest;
+
+  const response = await handleRequest(request, ENV, async (requestToForward) => {
+    upstreamRequest = requestToForward;
+    return new Response("upstream response");
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(upstreamRequest.headers.get("authorization"), "Basic git-credentials");
+  assert.equal(upstreamRequest.headers.get("git-protocol"), "version=2");
+  assert.equal(
+    upstreamRequest.headers.get("accept"),
+    "application/x-git-upload-pack-advertisement",
+  );
+  assert.equal(
+    upstreamRequest.headers.get("content-type"),
+    "application/x-git-upload-pack-request",
+  );
+  assert.equal(upstreamRequest.headers.get("host"), "github.com");
+  assert.equal(upstreamRequest.headers.has("cookie"), false);
+  assert.equal(upstreamRequest.headers.has("x-forwarded-for"), false);
+  assert.equal(upstreamRequest.headers.has("cf-ray"), false);
+  assert.equal(upstreamRequest.headers.has("proxy-authorization"), false);
+});
+
+test("streams a POST body without buffering it in the handler", async () => {
+  const request = createRequest(REQUEST_URL, {
+    method: "POST",
+    body: "git-upload-pack-request",
+  });
+  let upstreamRequest;
+
+  const response = await handleRequest(request, ENV, async (requestToForward) => {
+    upstreamRequest = requestToForward;
+    return new Response("upstream response");
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(await upstreamRequest.text(), "git-upload-pack-request");
+});
+
+test("does not add a body to GET or HEAD requests", async () => {
+  for (const method of ["GET", "HEAD"]) {
+    const request = createRequest(REQUEST_URL, { method });
+    let upstreamRequest;
+
+    const response = await handleRequest(request, ENV, async (requestToForward) => {
+      upstreamRequest = requestToForward;
+      return new Response("upstream response");
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(upstreamRequest.body, null, `${method} must not have a body`);
+  }
+});

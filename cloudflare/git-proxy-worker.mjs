@@ -1,3 +1,5 @@
+import { HEADER_NAMES } from "./proxy-headers.mjs";
+
 const ENV_KEYS = Object.freeze({
   pathToken: "GIT_PROXY_PATH_TOKEN",
 });
@@ -14,6 +16,38 @@ const UPSTREAM = Object.freeze({
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST"]);
 const ALLOW_HEADER = "GET, HEAD, POST";
 
+const REQUEST_HEADERS_TO_STRIP = Object.freeze([
+  HEADER_NAMES.cfConnectingIp,
+  HEADER_NAMES.cfConnectingIpv6,
+  HEADER_NAMES.cfContainerTargetPort,
+  HEADER_NAMES.cfIpCountry,
+  HEADER_NAMES.cfPseudoIpv4,
+  HEADER_NAMES.cfRay,
+  HEADER_NAMES.cfVisitor,
+  HEADER_NAMES.connection,
+  HEADER_NAMES.contentLength,
+  HEADER_NAMES.cookie,
+  HEADER_NAMES.forwarded,
+  HEADER_NAMES.host,
+  HEADER_NAMES.keepAlive,
+  HEADER_NAMES.proxyAuthenticate,
+  HEADER_NAMES.proxyAuthorization,
+  HEADER_NAMES.te,
+  HEADER_NAMES.trailer,
+  HEADER_NAMES.transferEncoding,
+  HEADER_NAMES.trueClientIp,
+  HEADER_NAMES.upgrade,
+  HEADER_NAMES.via,
+  HEADER_NAMES.xClientIp,
+  HEADER_NAMES.xClusterClientIp,
+  HEADER_NAMES.xForwardedFor,
+  HEADER_NAMES.xForwardedHost,
+  HEADER_NAMES.xForwardedPort,
+  HEADER_NAMES.xForwardedProto,
+  HEADER_NAMES.xForwardedServer,
+  HEADER_NAMES.xRealIp,
+]);
+
 function getRequiredEnv(env, key) {
   const value = env?.[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -29,6 +63,30 @@ function notFoundResponse() {
 
 export function buildUpstreamUrl(requestUrl, repositoryPath) {
   return `${UPSTREAM.origin}${UPSTREAM.ownerPrefix}${repositoryPath}${requestUrl.search}`;
+}
+
+export function buildForwardHeaders(requestHeaders) {
+  const headers = new Headers(requestHeaders);
+  for (const name of REQUEST_HEADERS_TO_STRIP) {
+    headers.delete(name);
+  }
+  headers.set("host", "github.com");
+  return headers;
+}
+
+export function buildUpstreamRequest(request, upstreamUrl) {
+  const init = {
+    method: request.method,
+    headers: buildForwardHeaders(request.headers),
+    redirect: "manual",
+  };
+
+  if (request.method !== "GET" && request.method !== "HEAD" && request.body !== null) {
+    init.body = request.body;
+    init.duplex = "half";
+  }
+
+  return new Request(upstreamUrl, init);
 }
 
 export async function handleRequest(request, env, fetchImpl = fetch) {
@@ -56,7 +114,7 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
   }
 
   const upstreamUrl = buildUpstreamUrl(requestUrl, repositoryPath);
-  return fetchImpl(new Request(upstreamUrl, request));
+  return fetchImpl(buildUpstreamRequest(request, upstreamUrl));
 }
 
 export default {
