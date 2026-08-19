@@ -89,6 +89,38 @@ export function buildUpstreamRequest(request, upstreamUrl) {
   return new Request(upstreamUrl, init);
 }
 
+export function rewriteRedirectResponse(response, request, pathToken) {
+  if (response.status < 300 || response.status >= 400) {
+    return response;
+  }
+
+  const location = response.headers.get("location");
+  if (!location) {
+    return response;
+  }
+
+  const target = new URL(location, "https://github.com");
+  if (
+    target.protocol !== "https:" ||
+    target.hostname !== "github.com" ||
+    !target.pathname.startsWith("/kyzooghost/")
+  ) {
+    return new Response("Bad gateway", { status: 502 });
+  }
+
+  const workerUrl = new URL(request.url);
+  workerUrl.pathname = `/git/${pathToken}${target.pathname.slice("/kyzooghost".length)}`;
+  workerUrl.search = target.search;
+
+  const headers = new Headers(response.headers);
+  headers.set("location", workerUrl.toString());
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export async function handleRequest(request, env, fetchImpl = fetch) {
   const pathToken = getRequiredEnv(env, ENV_KEYS.pathToken);
   if (!pathToken) {
@@ -114,7 +146,14 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
   }
 
   const upstreamUrl = buildUpstreamUrl(requestUrl, repositoryPath);
-  return fetchImpl(buildUpstreamRequest(request, upstreamUrl));
+  try {
+    const upstreamResponse = await fetchImpl(
+      buildUpstreamRequest(request, upstreamUrl),
+    );
+    return rewriteRedirectResponse(upstreamResponse, request, pathToken);
+  } catch {
+    return new Response("Bad gateway", { status: 502 });
+  }
 }
 
 export default {

@@ -88,6 +88,59 @@ test("maps a valid path to the fixed GitHub owner and preserves the query", asyn
   );
 });
 
+test("rewrites an allowed GitHub redirect back through the Worker", async () => {
+  const response = await handleRequest(createRequest(), ENV, async () => {
+    return new Response(null, {
+      status: 301,
+      headers: { location: "https://github.com/kyzooghost/repo.git/" },
+    });
+  });
+
+  assert.equal(response.status, 301);
+  assert.equal(
+    response.headers.get("location"),
+    "https://git-proxy.test.workers.dev/git/test-token/repo.git/",
+  );
+});
+
+test("fails closed for a redirect outside the fixed owner scope", async () => {
+  const response = await handleRequest(createRequest(), ENV, async () => {
+    return new Response(null, {
+      status: 302,
+      headers: { location: "https://api.github.com/repos/kyzooghost/repo" },
+    });
+  });
+
+  assert.equal(response.status, 502);
+  assert.equal(response.headers.has("location"), false);
+  assert.equal(await response.text(), "Bad gateway");
+});
+
+test("returns a generic 502 when the upstream fetch throws", async () => {
+  const response = await handleRequest(createRequest(), ENV, async () => {
+    throw new Error("upstream failure details");
+  });
+
+  assert.equal(response.status, 502);
+  assert.equal(await response.text(), "Bad gateway");
+});
+
+test("preserves a valid upstream response status, headers, and body", async () => {
+  const response = await handleRequest(createRequest(), ENV, async () => {
+    return new Response("authentication required", {
+      status: 401,
+      headers: { "WWW-Authenticate": 'Basic realm="GitHub"' },
+    });
+  });
+
+  assert.equal(response.status, 401);
+  assert.equal(
+    response.headers.get("www-authenticate"),
+    'Basic realm="GitHub"',
+  );
+  assert.equal(await response.text(), "authentication required");
+});
+
 test("returns 405 with the allowed methods for unsupported methods", async () => {
   let fetchCalled = false;
   const response = await handleRequest(
