@@ -145,6 +145,68 @@ The Worker validates the path token, appends any client query string to the conf
 
 Cloudflare documents Workers Free with a 100,000 requests per day limit and 10 ms CPU time per request. Cloudflare also documents that network wait time for `fetch()` calls does not count toward CPU time.
 
+## Git-over-HTTPS Worker
+
+This path deploys `cloudflare/git-proxy-worker.mjs` as a Workers Free HTTPS proxy for Git smart HTTP traffic under the fixed `github.com/kyzooghost/*` owner scope. It does not use Docker.
+
+Create an uncommitted `.env.cloudflare.git` secrets file:
+
+```dotenv
+GIT_PROXY_PATH_TOKEN=example-token
+```
+
+Replace the placeholder with a deployment-specific value locally, and keep the file uncommitted.
+
+Deploy the Worker with the secrets file:
+
+```bash
+npx wrangler deploy \
+  --config wrangler.git-proxy.example.toml \
+  --secrets-file .env.cloudflare.git
+```
+
+Routine code deployments preserve the existing `GIT_PROXY_PATH_TOKEN`. Rotate the secret only as an explicit operation; rotation revokes all clients, which must then update their Git URL rewrite.
+
+Configure Git to rewrite the original GitHub HTTPS owner URL through the Worker:
+
+```bash
+git config --global \
+  url."https://git-proxy.example.workers.dev/git/test-token/".insteadOf \
+  "https://github.com/kyzooghost/"
+```
+
+The path token belongs in the Git rewrite URL and should be treated as a credential. Do not put it in a repository file or in a PAT URL. For private repositories, make credentials available to the rewritten proxy hostname through an existing Git credential helper or PAT configuration. Do not assume a credential saved only for `github.com` is reused after rewriting. The client sends the PAT as the HTTPS `Authorization` header.
+
+PATs remain client-side. Because the Worker terminates client HTTPS, Cloudflare is a trusted intermediary and can process client PATs in memory. The Worker does not store or log PATs, and the PAT is not a Worker secret, environment variable, repository file, or URL component.
+
+The initial deployment targets Workers Free. See the [current Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/) documentation because these limits can change. Cloudflare documents a 100,000-request daily Free quota and 10 ms CPU time per request; network wait does not count toward CPU time. Worker memory and request-body size are also bounded, with request-body limits depending on the Cloudflare account plan. HTTP requests have no fixed wall-clock duration limit while the client remains connected, but disconnects and runtime updates can interrupt long-running Git operations. These request-volume, CPU, memory, body-size, and duration constraints can limit large repositories, large pushes, or high-volume traffic.
+
+Supported and unsupported operations:
+
+| Operation | Status |
+|---|---|
+| `git clone`, `fetch`, `pull` over HTTPS | Supported |
+| `git push` over HTTPS | Supported |
+| `gh repo clone` with explicit HTTPS URL | Supported |
+| `gh auth login` | Not supported |
+| `gh pr` | Not supported |
+| `gh issue` | Not supported |
+| `gh repo view` | Not supported |
+| `gh api` | Not supported |
+| `gh repo create` | Not supported |
+| SSH remotes, `git://`, Git LFS, submodules | Not supported initially |
+
+The Worker does not proxy `api.github.com`. GitHub API support would require a separate API proxy and is outside this change. SSH remotes, `git://`, Git LFS, and submodules are not supported initially.
+
+After deployment and rewrite configuration, run smoke tests with the original GitHub HTTPS URLs:
+
+```bash
+git ls-remote https://github.com/kyzooghost/example-repository.git
+gh repo clone https://github.com/kyzooghost/example-repository.git
+```
+
+Both commands use the original URL shown above; the global rewrite sends the requests through the Worker.
+
 ## Cloudflare Containers Paid
 
 This path runs the nginx Docker image behind `cloudflare/container-worker.mjs` and a Container binding. It requires Workers Paid and Docker running locally because Wrangler builds and pushes the container image during deploy.
