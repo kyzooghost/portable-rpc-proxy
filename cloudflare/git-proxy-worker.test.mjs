@@ -116,6 +116,19 @@ test("fails closed for a redirect outside the fixed owner scope", async () => {
   assert.equal(await response.text(), "Bad gateway");
 });
 
+test("fails closed for a redirect to a non-default GitHub port", async () => {
+  const response = await handleRequest(createRequest(), ENV, async () => {
+    return new Response(null, {
+      status: 302,
+      headers: { location: "https://github.com:444/kyzooghost/repo.git" },
+    });
+  });
+
+  assert.equal(response.status, 502);
+  assert.equal(response.headers.has("location"), false);
+  assert.equal(await response.text(), "Bad gateway");
+});
+
 test("returns a generic 502 when the upstream fetch throws", async () => {
   const response = await handleRequest(createRequest(), ENV, async () => {
     throw new Error("upstream failure details");

@@ -103,6 +103,7 @@ export function rewriteRedirectResponse(response, request, pathToken) {
   if (
     target.protocol !== "https:" ||
     target.hostname !== "github.com" ||
+    target.port !== "" ||
     !target.pathname.startsWith("/kyzooghost/")
   ) {
     return new Response("Bad gateway", { status: 502 });
