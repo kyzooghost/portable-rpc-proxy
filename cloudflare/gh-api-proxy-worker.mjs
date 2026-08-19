@@ -1,0 +1,143 @@
+const API_PATH_PREFIX = "/api/v3";
+const UPSTREAM_ORIGIN = "https://api.github.com";
+
+const ALLOWED_METHODS = new Set([
+  "GET",
+  "HEAD",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "OPTIONS",
+]);
+const ALLOW_HEADER = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS";
+const UNSAFE_PATH_CHARACTERS = /[%\\?#\u0000-\u001F\u007F]/;
+
+function notFoundResponse() {
+  return new Response("Not found", { status: 404 });
+}
+
+/**
+ * Validate the custom-host API pathname without allowing URL normalization to
+ * change the fixed upstream endpoint.
+ */
+export function validateApiPath(pathname) {
+  if (typeof pathname !== "string" || pathname.length === 0) {
+    return undefined;
+  }
+
+  if (
+    UNSAFE_PATH_CHARACTERS.test(pathname) ||
+    !(
+      pathname === API_PATH_PREFIX ||
+      pathname.startsWith(`${API_PATH_PREFIX}/`)
+    )
+  ) {
+    return undefined;
+  }
+
+  const suffix = pathname.slice(API_PATH_PREFIX.length);
+  if (suffix === "") {
+    return pathname;
+  }
+
+  const segments = suffix.split("/");
+  if (
+    segments.some(
+      (segment, index) =>
+        (segment.length === 0 && index !== 0 && index !== segments.length - 1) ||
+        segment === "." ||
+        segment === "..",
+    )
+  ) {
+    return undefined;
+  }
+
+  return pathname;
+}
+
+export function buildUpstreamUrl(requestUrl) {
+  let url;
+  try {
+    url = requestUrl instanceof URL ? requestUrl : new URL(requestUrl);
+  } catch {
+    return undefined;
+  }
+
+  const validPath = validateApiPath(url.pathname);
+  if (!validPath) {
+    return undefined;
+  }
+
+  const endpointPath = validPath.slice(API_PATH_PREFIX.length) || "/";
+  let upstreamUrl;
+  try {
+    upstreamUrl = new URL(`${UPSTREAM_ORIGIN}${endpointPath}`);
+  } catch {
+    return undefined;
+  }
+
+  if (upstreamUrl.origin !== UPSTREAM_ORIGIN) {
+    return undefined;
+  }
+
+  upstreamUrl.search = url.search;
+  return upstreamUrl.toString();
+}
+
+function buildUpstreamRequest(request, upstreamUrl) {
+  const init = {
+    method: request.method,
+    headers: new Headers(request.headers),
+    redirect: "manual",
+  };
+
+  if (
+    request.method !== "GET" &&
+    request.method !== "HEAD" &&
+    request.body !== null
+  ) {
+    init.body = request.body;
+    init.duplex = "half";
+  }
+
+  return new Request(upstreamUrl, init);
+}
+
+export async function handleRequest(request, env, fetchImpl = fetch) {
+  let requestUrl;
+  try {
+    requestUrl = new URL(request.url);
+  } catch {
+    return new Response("Bad request", { status: 400 });
+  }
+
+  if (requestUrl.protocol !== "https:") {
+    return new Response("Bad request", { status: 400 });
+  }
+
+  const authorization = request.headers.get("authorization");
+  if (!authorization || authorization.trim().length === 0) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+
+  if (!ALLOWED_METHODS.has(request.method)) {
+    return new Response("Method not allowed", {
+      status: 405,
+      headers: { Allow: ALLOW_HEADER },
+    });
+  }
+
+  const upstreamUrl = buildUpstreamUrl(requestUrl);
+  if (!upstreamUrl) {
+    return notFoundResponse();
+  }
+
+  return fetchImpl(buildUpstreamRequest(request, upstreamUrl));
+}
+
+export default {
+  fetch(request, env) {
+    return handleRequest(request, env);
+  },
+};
