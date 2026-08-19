@@ -152,7 +152,7 @@ This path deploys `cloudflare/git-proxy-worker.mjs` as a Workers Free HTTPS prox
 Create an uncommitted `.env.cloudflare.git` secrets file:
 
 ```dotenv
-GIT_PROXY_PATH_TOKEN=example-token
+GIT_PROXY_PATH_TOKEN=<long-random-route-token>
 ```
 
 Replace the placeholder with a deployment-specific value locally, and keep the file uncommitted.
@@ -167,13 +167,13 @@ npx wrangler deploy \
 
 Routine code deployments preserve the existing `GIT_PROXY_PATH_TOKEN`. Rotate the secret only as an explicit operation; rotation revokes all clients, which must then update their Git URL rewrite.
 
-The path token must contain one or more ASCII characters from this URL-safe alphabet: `A-Z`, `a-z`, `0-9`, `_`, and `-`. The Worker rejects `%`, `?`, `#`, whitespace, dots, and other values so route matching and rewritten paths remain safe.
+The path token must contain at least 32 ASCII characters from this URL-safe alphabet: `A-Z`, `a-z`, `0-9`, `_`, and `-`. The Worker rejects `%`, `?`, `#`, whitespace, dots, and other values so route matching and rewritten paths remain safe. `<long-random-route-token>` is a documentation-only placeholder, and `example-token` is also documentation-only and invalid for deployment.
 
 Configure Git to rewrite the original GitHub HTTPS owner URL through the Worker:
 
 ```bash
 git config --global \
-  url."https://git-proxy.example.workers.dev/git/test-token/".insteadOf \
+  url."https://git-proxy.example.workers.dev/git/<long-random-route-token>/".insteadOf \
   "https://github.com/kyzooghost/"
 ```
 

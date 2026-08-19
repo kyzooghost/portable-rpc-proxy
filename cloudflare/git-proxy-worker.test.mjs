@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { handleRequest, rewriteRedirectResponse } from "./git-proxy-worker.mjs";
+import {
+  buildUpstreamUrl,
+  handleRequest,
+  rewriteRedirectResponse,
+  validateRepositoryPath,
+} from "./git-proxy-worker.mjs";
 
-const PATH_TOKEN = "test-token";
+const PATH_TOKEN = "test-route-token-0123456789abcdef";
 const ENV = Object.freeze({ GIT_PROXY_PATH_TOKEN: PATH_TOKEN });
 const REQUEST_URL =
-  "https://git-proxy.test.workers.dev/git/test-token/repo.git?service=git-upload-pack";
+  `https://git-proxy.test.workers.dev/git/${PATH_TOKEN}/repo.git?service=git-upload-pack`;
 
 function createRequest(url = REQUEST_URL, init = {}) {
   return new Request(url, init);
@@ -28,7 +33,7 @@ test("rejects non-HTTPS requests before forwarding", async () => {
   let fetchCalled = false;
   const response = await handleRequest(
     createRequest(
-      "http://git-proxy.test.workers.dev/git/test-token/repo.git",
+      `http://git-proxy.test.workers.dev/git/${PATH_TOKEN}/repo.git`,
       { method: "POST", body: "git-upload-pack-request" },
     ),
     ENV,
@@ -44,7 +49,18 @@ test("rejects non-HTTPS requests before forwarding", async () => {
 });
 
 test("rejects path tokens outside the URL-safe alphabet", async () => {
-  const invalidTokens = ["bad%token", "bad?token", "bad#token", "bad token", ".", "..", "bad.token"];
+  const invalidTokens = [
+    "a",
+    "short-token",
+    "example-token",
+    "bad%token",
+    "bad?token",
+    "bad#token",
+    "bad token",
+    ".",
+    "..",
+    "bad.token",
+  ];
 
   for (const invalidToken of invalidTokens) {
     let fetchCalled = false;
@@ -59,10 +75,26 @@ test("rejects path tokens outside the URL-safe alphabet", async () => {
   }
 });
 
+test("returns 500 when the path token is empty", async () => {
+  let fetchCalled = false;
+  const response = await handleRequest(
+    createRequest(),
+    { GIT_PROXY_PATH_TOKEN: "" },
+    async () => {
+      fetchCalled = true;
+      return new Response("unexpected");
+    },
+  );
+
+  assert.equal(response.status, 500);
+  assert.equal(await response.text(), "Proxy path token is not configured");
+  assert.equal(fetchCalled, false);
+});
+
 test("returns 404 for an invalid route without forwarding", async () => {
   let fetchCalled = false;
   const response = await handleRequest(
-    createRequest("https://git-proxy.test.workers.dev/not-git/test-token/repo.git"),
+    createRequest(`https://git-proxy.test.workers.dev/not-git/${PATH_TOKEN}/repo.git`),
     ENV,
     async () => {
       fetchCalled = true;
@@ -79,7 +111,7 @@ test("returns 404 for a wrong token without forwarding", async () => {
   let fetchCalled = false;
   const response = await handleRequest(
     createRequest(
-      "https://git-proxy.test.workers.dev/git/wrong-token/repo.git",
+      "https://git-proxy.test.workers.dev/git/wrong-route-token-0123456789abcdef/repo.git",
     ),
     ENV,
     async () => {
@@ -96,7 +128,7 @@ test("returns 404 for a wrong token without forwarding", async () => {
 test("returns 404 when the repository path is empty", async () => {
   let fetchCalled = false;
   const response = await handleRequest(
-    createRequest("https://git-proxy.test.workers.dev/git/test-token/"),
+    createRequest(`https://git-proxy.test.workers.dev/git/${PATH_TOKEN}/`),
     ENV,
     async () => {
       fetchCalled = true;
@@ -107,6 +139,65 @@ test("returns 404 when the repository path is empty", async () => {
   assert.equal(response.status, 404);
   assert.equal(await response.text(), "Not found");
   assert.equal(fetchCalled, false);
+});
+
+test("rejects encoded traversal, backslashes, double encoding, and malformed paths", async () => {
+  const invalidPaths = [
+    "..%2frobots.txt",
+    "%2e%2e%2frobots.txt",
+    "repo.git%2f..%2frobots.txt",
+    "%5c..%5crobots.txt",
+    "repo.git/%252e%252e%252frobots.txt",
+    "repo.git/%255c..%255crobots.txt",
+    "repo.git/%",
+    "repo.git/%2",
+    "repo.git/%ZZ",
+    "repo.git//info/refs",
+  ];
+
+  for (const repositoryPath of invalidPaths) {
+    let fetchCalled = false;
+    const response = await handleRequest(
+      createRequest(
+        `https://git-proxy.test.workers.dev/git/${PATH_TOKEN}/${repositoryPath}`,
+      ),
+      ENV,
+      async () => {
+        fetchCalled = true;
+        return new Response("unexpected");
+      },
+    );
+
+    assert.equal(response.status, 404, repositoryPath);
+    assert.equal(await response.text(), "Not found", repositoryPath);
+    assert.equal(fetchCalled, false, repositoryPath);
+  }
+});
+
+test("rejects literal traversal and preserves only safe repository paths", () => {
+  for (const repositoryPath of [
+    "../robots.txt",
+    "repo.git/../robots.txt",
+    "repo.git/./info/refs",
+    "repo.git//info/refs",
+    "repo.git\\info\\refs",
+    "repo.git?service=git-upload-pack",
+    "repo.git#fragment",
+  ]) {
+    assert.equal(validateRepositoryPath(repositoryPath), undefined, repositoryPath);
+    assert.equal(
+      buildUpstreamUrl(new URL(REQUEST_URL), repositoryPath),
+      undefined,
+      repositoryPath,
+    );
+  }
+
+  assert.equal(validateRepositoryPath("repo.git/info/refs"), "repo.git/info/refs");
+  assert.equal(validateRepositoryPath("repo.git/info/refs/"), "repo.git/info/refs/");
+  assert.equal(
+    buildUpstreamUrl(new URL(REQUEST_URL), "repo.git/info/refs"),
+    "https://github.com/kyzooghost/repo.git/info/refs?service=git-upload-pack",
+  );
 });
 
 test("maps a valid path to the fixed GitHub owner and preserves the query", async () => {
@@ -136,7 +227,7 @@ test("rewrites an allowed GitHub redirect back through the Worker", async () => 
   assert.equal(response.status, 301);
   assert.equal(
     response.headers.get("location"),
-    "https://git-proxy.test.workers.dev/git/test-token/repo.git/?ref=redirect&attempt=2",
+    `https://git-proxy.test.workers.dev/git/${PATH_TOKEN}/repo.git/?ref=redirect&attempt=2`,
   );
 });
 
@@ -146,14 +237,14 @@ test("rewrites redirect locations to HTTPS for an HTTP-origin request", async ()
       status: 302,
       headers: { location: "https://github.com/kyzooghost/repo.git/?ref=redirect" },
     }),
-    createRequest("http://git-proxy.test.workers.dev/git/test-token/repo.git"),
+    createRequest(`http://git-proxy.test.workers.dev/git/${PATH_TOKEN}/repo.git`),
     PATH_TOKEN,
   );
 
   assert.equal(response.status, 302);
   assert.equal(
     response.headers.get("location"),
-    "https://git-proxy.test.workers.dev/git/test-token/repo.git/?ref=redirect",
+    `https://git-proxy.test.workers.dev/git/${PATH_TOKEN}/repo.git/?ref=redirect`,
   );
 });
 
@@ -168,6 +259,22 @@ test("fails closed for a redirect outside the fixed owner scope", async () => {
   assert.equal(response.status, 502);
   assert.equal(response.headers.has("location"), false);
   assert.equal(await response.text(), "Bad gateway");
+});
+
+test("fails closed for an in-scope redirect with encoded traversal", () => {
+  const response = rewriteRedirectResponse(
+    new Response(null, {
+      status: 302,
+      headers: {
+        location: "https://github.com/kyzooghost/..%2frobots.txt",
+      },
+    }),
+    createRequest(),
+    PATH_TOKEN,
+  );
+
+  assert.equal(response.status, 502);
+  assert.equal(response.headers.has("location"), false);
 });
 
 test("fails closed for a redirect to a non-default GitHub port", async () => {

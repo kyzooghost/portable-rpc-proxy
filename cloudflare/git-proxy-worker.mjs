@@ -15,7 +15,8 @@ const UPSTREAM = Object.freeze({
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST"]);
 const ALLOW_HEADER = "GET, HEAD, POST";
-const PATH_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
+const PATH_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,}$/;
+const REPOSITORY_PATH_UNSAFE_CHARACTERS = /[%\\?#\u0000-\u001F\u007F]/;
 
 const RESPONSE_TEXT = Object.freeze({
   badRequest: "Bad request",
@@ -68,12 +69,59 @@ function expectedRoutePrefix(pathToken) {
   return `${ROUTE.prefix}${pathToken}/`;
 }
 
+/**
+ * Return a repository path that cannot change the fixed upstream owner scope.
+ *
+ * Request URL pathnames retain percent escapes for reserved characters. Reject
+ * all escapes instead of relying on an upstream's decoding and normalization.
+ */
+export function validateRepositoryPath(repositoryPath) {
+  if (typeof repositoryPath !== "string" || repositoryPath.length === 0) {
+    return undefined;
+  }
+
+  if (REPOSITORY_PATH_UNSAFE_CHARACTERS.test(repositoryPath)) {
+    return undefined;
+  }
+
+  const segments = repositoryPath.split("/");
+  const hasTrailingSlash = segments.at(-1) === "";
+  if (hasTrailingSlash) {
+    segments.pop();
+  }
+
+  if (
+    segments.length === 0 ||
+    segments.some(
+      (segment) => segment.length === 0 || segment === "." || segment === "..",
+    )
+  ) {
+    return undefined;
+  }
+
+  return `${segments.join("/")}${hasTrailingSlash ? "/" : ""}`;
+}
+
 function notFoundResponse() {
   return new Response("Not found", { status: 404 });
 }
 
 export function buildUpstreamUrl(requestUrl, repositoryPath) {
-  return `${UPSTREAM.origin}${UPSTREAM.ownerPrefix}${repositoryPath}${requestUrl.search}`;
+  const canonicalPath = validateRepositoryPath(repositoryPath);
+  if (!canonicalPath) {
+    return undefined;
+  }
+
+  const upstreamUrl = new URL(
+    `${UPSTREAM.ownerPrefix}${canonicalPath}`,
+    UPSTREAM.origin,
+  );
+  if (!upstreamUrl.pathname.startsWith(UPSTREAM.ownerPrefix)) {
+    return undefined;
+  }
+
+  upstreamUrl.search = requestUrl.search;
+  return upstreamUrl.toString();
 }
 
 export function buildForwardHeaders(requestHeaders) {
@@ -121,19 +169,28 @@ export function rewriteRedirectResponse(response, request, pathToken) {
     return response;
   }
 
-  const target = new URL(location, "https://github.com");
+  let target;
+  try {
+    target = new URL(location, UPSTREAM.origin);
+  } catch {
+    return new Response("Bad gateway", { status: 502 });
+  }
+
+  const repositoryPath = target.pathname.slice(UPSTREAM.ownerPrefix.length);
+  const canonicalPath = validateRepositoryPath(repositoryPath);
   if (
     target.protocol !== "https:" ||
     target.hostname !== "github.com" ||
     target.port !== "" ||
-    !target.pathname.startsWith("/kyzooghost/")
+    !target.pathname.startsWith(UPSTREAM.ownerPrefix) ||
+    !canonicalPath
   ) {
     return new Response("Bad gateway", { status: 502 });
   }
 
   const workerUrl = new URL(request.url);
   workerUrl.protocol = "https:";
-  workerUrl.pathname = `/git/${pathToken}${target.pathname.slice("/kyzooghost".length)}`;
+  workerUrl.pathname = `${expectedRoutePrefix(pathToken)}${canonicalPath}`;
   workerUrl.search = target.search;
 
   const headers = new Headers(response.headers);
@@ -175,11 +232,14 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
   }
 
   const repositoryPath = requestUrl.pathname.slice(routePrefix.length);
-  if (repositoryPath.length === 0) {
+  if (!validateRepositoryPath(repositoryPath)) {
     return notFoundResponse();
   }
 
   const upstreamUrl = buildUpstreamUrl(requestUrl, repositoryPath);
+  if (!upstreamUrl) {
+    return notFoundResponse();
+  }
   try {
     const upstreamResponse = await fetchImpl(
       buildUpstreamRequest(request, upstreamUrl),
