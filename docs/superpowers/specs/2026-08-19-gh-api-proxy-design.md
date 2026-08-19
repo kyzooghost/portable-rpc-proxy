@@ -136,7 +136,7 @@ gh-proxy api user
 gh-proxy api graphql ...
 gh-proxy pr list
 gh-proxy issue list
-  gh-proxy repo view kyzooghost/xrep
+gh-proxy repo view kyzooghost/xrep
 ```
 
 The live test must not record the PAT in shell history, logs, test output, or repository files.
@@ -153,3 +153,31 @@ README documentation must state:
 - The Cloudflare trust boundary and enterprise-network authorization requirement.
 - Workers Free limits and when Workers Paid or a non-Worker deployment is required.
 - That the existing Git Worker remains responsible for regular Git operations.
+
+## Grill-plan ledger
+
+### Human-owned decisions
+
+- **Wrapper ownership:** Ship documentation for a per-laptop local `gh-proxy` shell function. Do not add an executable wrapper to the repository. This keeps PAT selection local, avoids installation and PATH behavior, and prevents secrets from entering repository files.
+- **PAT source:** The wrapper uses the OS credential store by default, with an optional one-command `GH_ENTERPRISE_TOKEN` override. It must not require a PAT literal in a repository file or committed shell script.
+- **Profile selection:** The first wrapper is explicitly `kyzooghost`-only. The other GitHub profile continues using direct `gh`, so a profile cannot be routed through the API Worker by accident.
+- **Credential portability:** Document macOS Keychain first, with a generic `GH_ENTERPRISE_TOKEN` override for other platforms. Do not expand the Worker scope for platform-specific credential integrations.
+- **Upstream host scope:** Limit the first API Worker to `api.github.com`. Hosts such as `uploads.github.com` and package-specific endpoints remain outside this change.
+- **Server-side account restriction:** Accept any non-empty client `Authorization` credential and let GitHub enforce identity and permissions. Do not add per-request identity lookups; the local wrapper is the `kyzooghost` account boundary.
+- **Quota control:** Do not add a stateful per-token limiter in the first version. Require authorization, document Workers Free limits, and use Cloudflare rate limiting or Workers Paid if traffic or abuse requires it.
+
+### Agent-owned decisions
+
+- Use a separate `gh-api-proxy` Workers Free deployment on `workers.dev`, following the existing repository deployment pattern. A custom domain is not required for the first version.
+- Use `GH_HOST` custom-host mode and map `/api/v3/` to the fixed `api.github.com` origin. Local GitHub CLI 2.97.0 was verified to request this path shape.
+- Accept the standard API methods, preserve compatible GitHub request headers, and let GitHub validate authorization and endpoint permissions.
+
+### Deferred implementation decisions
+
+- Exact Worker module structure, shared header constants, path validation helpers, and test fixture shapes belong to implementation and review.
+- Exact macOS Keychain and generic environment-variable wrapper snippets belong to documentation implementation.
+- Authenticated live smoke-test execution must use a client-local PAT without exposing it to the repository or logs.
+
+### Residual risks
+
+- Some `gh` subcommands may contact non-`api.github.com` hosts. The implementation and authenticated smoke tests must identify and document any such command-specific limitation.
