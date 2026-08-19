@@ -56,6 +56,36 @@ function notFoundResponse() {
   return new Response("Not found", { status: 404 });
 }
 
+function extractRawPath(requestUrl) {
+  if (typeof requestUrl !== "string") {
+    return undefined;
+  }
+
+  const schemeEnd = requestUrl.indexOf("://");
+  if (schemeEnd <= 0) {
+    return undefined;
+  }
+
+  const pathStart = requestUrl.indexOf("/", schemeEnd + 3);
+  if (pathStart === -1) {
+    return "/";
+  }
+
+  const suffix = requestUrl.slice(pathStart);
+  const queryOrFragmentStart = suffix.search(/[?#]/);
+  return queryOrFragmentStart === -1
+    ? suffix
+    : suffix.slice(0, queryOrFragmentStart);
+}
+
+// Inspect URL text before URL parsing where the runtime exposes it. Fetch
+// Request.url may already be canonicalized by the platform before this code
+// runs, so the fixed upstream origin remains the final safety boundary.
+function hasSafeRawPath(requestUrl) {
+  const rawPath = extractRawPath(requestUrl);
+  return rawPath === undefined || validateApiPath(rawPath) !== undefined;
+}
+
 /**
  * Validate the custom-host API pathname without allowing URL normalization to
  * change the fixed upstream endpoint.
@@ -96,6 +126,10 @@ export function validateApiPath(pathname) {
 }
 
 export function buildUpstreamUrl(requestUrl) {
+  if (!(requestUrl instanceof URL) && !hasSafeRawPath(requestUrl)) {
+    return undefined;
+  }
+
   let url;
   try {
     url = requestUrl instanceof URL ? requestUrl : new URL(requestUrl);
@@ -202,7 +236,7 @@ export function rewriteRedirectResponse(response, request) {
   workerUrl.protocol = "https:";
   workerUrl.pathname = workerPath;
   workerUrl.search = target.search;
-  workerUrl.hash = target.hash;
+  workerUrl.hash = "";
 
   const headers = new Headers(response.headers);
   headers.set("location", workerUrl.toString());
@@ -214,6 +248,10 @@ export function rewriteRedirectResponse(response, request) {
 }
 
 export async function handleRequest(request, env, fetchImpl = fetch) {
+  if (!hasSafeRawPath(request.url)) {
+    return notFoundResponse();
+  }
+
   let requestUrl;
   try {
     requestUrl = new URL(request.url);

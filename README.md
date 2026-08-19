@@ -198,7 +198,7 @@ Supported and unsupported operations:
 | `gh repo create` | Not supported |
 | SSH remotes, `git://`, Git LFS, submodules | Not supported initially |
 
-The Worker does not proxy `api.github.com`. GitHub API support would require a separate API proxy and is outside this change. SSH remotes, `git://`, Git LFS, and submodules are not supported initially.
+The Worker does not proxy `api.github.com`. Use the separate [GitHub CLI API Worker](#github-cli-api-worker) for supported REST and GraphQL API traffic. SSH remotes, `git://`, Git LFS, and submodules are not supported initially.
 
 After deployment and rewrite configuration, run smoke tests with the original GitHub HTTPS URLs:
 

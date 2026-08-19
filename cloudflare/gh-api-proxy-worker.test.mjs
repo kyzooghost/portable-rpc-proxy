@@ -130,28 +130,39 @@ test("forwards GitHub headers and strips proxy metadata", async () => {
   }
 });
 
-test("forwards a POST request body without changing its JSON payload", async () => {
-  const payload = JSON.stringify({ query: "query { viewer { login } }" });
-  let forwardedRequest;
-  const response = await handleRequest(
-    createRequest("/api/v3/graphql", {
-      method: "POST",
-      headers: {
-        authorization: "token test-pat",
-        "content-type": "application/json",
+for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+  test(`forwards a streamed ${method} request body and headers unchanged`, async () => {
+    const payload = JSON.stringify({ method, value: "request-body" });
+    let forwardedRequest;
+    const response = await handleRequest(
+      createRequest("/api/v3/graphql", {
+        method,
+        headers: {
+          authorization: "token test-pat",
+          "content-type": "application/json",
+        },
+        body: payload,
+      }),
+      {},
+      async (request) => {
+        forwardedRequest = request;
+        return new Response("ok");
       },
-      body: payload,
-    }),
-    {},
-    async (request) => {
-      forwardedRequest = request;
-      return new Response("ok");
-    },
-  );
+    );
 
-  assert.equal(response.status, 200);
-  assert.equal(await forwardedRequest.text(), payload);
-});
+    assert.equal(response.status, 200);
+    assert.equal(forwardedRequest.method, method);
+    assert.equal(
+      forwardedRequest.headers.get("authorization"),
+      "token test-pat",
+    );
+    assert.equal(
+      forwardedRequest.headers.get("content-type"),
+      "application/json",
+    );
+    assert.equal(await forwardedRequest.text(), payload);
+  });
+}
 
 for (const method of ["GET", "HEAD"]) {
   test(`does not add a request body for ${method}`, async () => {
@@ -242,6 +253,28 @@ test("returns 404 for unsafe API paths without forwarding", async () => {
   }
 });
 
+test("rejects unsafe raw API paths before URL canonicalization", async () => {
+  for (const path of ["/api/v3/./user", "/api/v3/../admin", "/api/v3/%2e/user"]) {
+    let fetchCalled = false;
+    const response = await handleRequest(
+      {
+        url: `${REQUEST_ORIGIN}${path}`,
+        method: "GET",
+        headers: new Headers({ authorization: "token test-pat" }),
+        body: null,
+      },
+      {},
+      async () => {
+        fetchCalled = true;
+        return new Response("unexpected");
+      },
+    );
+
+    assert.equal(response.status, 404, path);
+    assert.equal(fetchCalled, false, path);
+  }
+});
+
 test("accepts only safe API pathnames", () => {
   for (const pathname of [
     "/api/v3",
@@ -325,7 +358,7 @@ test("rewrites an allowed API redirect back through the Worker", async () => {
         status: 307,
         statusText: "Temporary redirect",
         headers: {
-          location: "https://api.github.com/user?next=2",
+          location: "https://api.github.com/user?next=2#upstream-fragment",
           "x-upstream": "kept",
         },
       }),
@@ -337,6 +370,7 @@ test("rewrites an allowed API redirect back through the Worker", async () => {
     response.headers.get("location"),
     `${REQUEST_ORIGIN}/api/v3/user?next=2`,
   );
+  assert.equal(response.headers.get("location").includes("#"), false);
   assert.equal(response.headers.get("x-upstream"), "kept");
   assert.equal(await response.text(), "redirect body");
 });
