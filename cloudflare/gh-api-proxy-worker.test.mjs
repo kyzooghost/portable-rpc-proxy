@@ -80,6 +80,98 @@ test("maps /api/v3/user to api.github.com and preserves the query", async () => 
   assert.equal(forwardedRequest.url, "https://api.github.com/user?per_page=10");
 });
 
+test("forwards GitHub headers and strips proxy metadata", async () => {
+  let forwardedRequest;
+  const response = await handleRequest(
+    createRequest("/api/v3/user", {
+      headers: {
+        authorization: "token test-pat",
+        accept: "application/vnd.github+json",
+        "content-type": "application/json",
+        "user-agent": "gh",
+        "x-github-api-version": "2022-11-28",
+        cookie: "session=client-secret",
+        host: "client.example",
+        "cf-ray": "test-ray",
+        "sec-github-allowed-enterprise": "enterprise.example",
+        connection: "keep-alive, x-remove-me",
+        "x-remove-me": "strip-me",
+      },
+    }),
+    {},
+    async (request) => {
+      forwardedRequest = request;
+      return new Response("ok");
+    },
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(forwardedRequest.headers.get("authorization"), "token test-pat");
+  assert.equal(
+    forwardedRequest.headers.get("accept"),
+    "application/vnd.github+json",
+  );
+  assert.equal(forwardedRequest.headers.get("content-type"), "application/json");
+  assert.equal(forwardedRequest.headers.get("user-agent"), "gh");
+  assert.equal(
+    forwardedRequest.headers.get("x-github-api-version"),
+    "2022-11-28",
+  );
+  assert.equal(forwardedRequest.headers.get("host"), "api.github.com");
+  for (const headerName of [
+    "cookie",
+    "cf-ray",
+    "sec-github-allowed-enterprise",
+    "connection",
+    "x-remove-me",
+  ]) {
+    assert.equal(forwardedRequest.headers.has(headerName), false, headerName);
+  }
+});
+
+test("forwards a POST request body without changing its JSON payload", async () => {
+  const payload = JSON.stringify({ query: "query { viewer { login } }" });
+  let forwardedRequest;
+  const response = await handleRequest(
+    createRequest("/api/v3/graphql", {
+      method: "POST",
+      headers: {
+        authorization: "token test-pat",
+        "content-type": "application/json",
+      },
+      body: payload,
+    }),
+    {},
+    async (request) => {
+      forwardedRequest = request;
+      return new Response("ok");
+    },
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal(await forwardedRequest.text(), payload);
+});
+
+for (const method of ["GET", "HEAD"]) {
+  test(`does not add a request body for ${method}`, async () => {
+    let forwardedRequest;
+    const response = await handleRequest(
+      createRequest("/api/v3/user", {
+        method,
+        headers: { authorization: "token test-pat" },
+      }),
+      {},
+      async (request) => {
+        forwardedRequest = request;
+        return new Response("ok");
+      },
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(forwardedRequest.body, null);
+  });
+}
+
 test("maps GraphQL and nested REST paths to the fixed origin", async () => {
   for (const [path, expectedPath] of [
     ["/api/v3/graphql", "/graphql"],

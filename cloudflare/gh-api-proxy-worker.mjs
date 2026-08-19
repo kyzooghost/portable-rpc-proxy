@@ -1,3 +1,5 @@
+import { HEADER_NAMES } from "./proxy-headers.mjs";
+
 const API_PATH_PREFIX = "/api/v3";
 const UPSTREAM_ORIGIN = "https://api.github.com";
 
@@ -12,6 +14,42 @@ const ALLOWED_METHODS = new Set([
 ]);
 const ALLOW_HEADER = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS";
 const UNSAFE_PATH_CHARACTERS = /[%\\?#\u0000-\u001F\u007F]/;
+const REQUEST_HEADERS_TO_STRIP = Object.freeze([
+  HEADER_NAMES.host,
+  HEADER_NAMES.cookie,
+  HEADER_NAMES.connection,
+  HEADER_NAMES.contentLength,
+  HEADER_NAMES.proxyAuthenticate,
+  HEADER_NAMES.proxyAuthorization,
+  HEADER_NAMES.forwarded,
+  HEADER_NAMES.cdnLoop,
+  HEADER_NAMES.cfConnectingIp,
+  HEADER_NAMES.cfConnectingO2o,
+  HEADER_NAMES.cfConnectingIpv6,
+  HEADER_NAMES.cfContainerTargetPort,
+  HEADER_NAMES.cfEwVia,
+  HEADER_NAMES.cfIpCountry,
+  HEADER_NAMES.cfPseudoIpv4,
+  HEADER_NAMES.cfRay,
+  HEADER_NAMES.cfVisitor,
+  HEADER_NAMES.cfWorker,
+  HEADER_NAMES.secGithubAllowedEnterprise,
+  HEADER_NAMES.keepAlive,
+  HEADER_NAMES.te,
+  HEADER_NAMES.trailer,
+  HEADER_NAMES.transferEncoding,
+  HEADER_NAMES.trueClientIp,
+  HEADER_NAMES.upgrade,
+  HEADER_NAMES.via,
+  HEADER_NAMES.xClientIp,
+  HEADER_NAMES.xClusterClientIp,
+  HEADER_NAMES.xForwardedFor,
+  HEADER_NAMES.xForwardedHost,
+  HEADER_NAMES.xForwardedPort,
+  HEADER_NAMES.xForwardedProto,
+  HEADER_NAMES.xForwardedServer,
+  HEADER_NAMES.xRealIp,
+]);
 
 function notFoundResponse() {
   return new Response("Not found", { status: 404 });
@@ -85,10 +123,30 @@ export function buildUpstreamUrl(requestUrl) {
   return upstreamUrl.toString();
 }
 
-function buildUpstreamRequest(request, upstreamUrl) {
+export function buildForwardHeaders(requestHeaders) {
+  const forwardedHeaders = new Headers(requestHeaders);
+  const connectionHeader = forwardedHeaders.get(HEADER_NAMES.connection);
+
+  for (const headerName of REQUEST_HEADERS_TO_STRIP) {
+    forwardedHeaders.delete(headerName);
+  }
+
+  for (const headerName of connectionHeader?.split(",") ?? []) {
+    const strippedHeaderName = headerName.trim().toLowerCase();
+
+    if (strippedHeaderName.length > 0) {
+      forwardedHeaders.delete(strippedHeaderName);
+    }
+  }
+
+  forwardedHeaders.set(HEADER_NAMES.host, "api.github.com");
+  return forwardedHeaders;
+}
+
+export function buildUpstreamRequest(request, upstreamUrl) {
   const init = {
     method: request.method,
-    headers: new Headers(request.headers),
+    headers: buildForwardHeaders(request.headers),
     redirect: "manual",
   };
 
