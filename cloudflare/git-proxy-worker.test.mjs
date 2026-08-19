@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { handleRequest } from "./git-proxy-worker.mjs";
+import { handleRequest, rewriteRedirectResponse } from "./git-proxy-worker.mjs";
 
 const PATH_TOKEN = "test-token";
 const ENV = Object.freeze({ GIT_PROXY_PATH_TOKEN: PATH_TOKEN });
@@ -22,6 +22,41 @@ test("returns 500 when the path token secret is missing", async () => {
   assert.equal(response.status, 500);
   assert.equal(await response.text(), "Proxy path token is not configured");
   assert.equal(fetchCalled, false);
+});
+
+test("rejects non-HTTPS requests before forwarding", async () => {
+  let fetchCalled = false;
+  const response = await handleRequest(
+    createRequest(
+      "http://git-proxy.test.workers.dev/git/test-token/repo.git",
+      { method: "POST", body: "git-upload-pack-request" },
+    ),
+    ENV,
+    async () => {
+      fetchCalled = true;
+      return new Response("unexpected");
+    },
+  );
+
+  assert.equal(response.status, 400);
+  assert.equal(await response.text(), "Bad request");
+  assert.equal(fetchCalled, false);
+});
+
+test("rejects path tokens outside the URL-safe alphabet", async () => {
+  const invalidTokens = ["bad%token", "bad?token", "bad#token", "bad token", ".", "..", "bad.token"];
+
+  for (const invalidToken of invalidTokens) {
+    let fetchCalled = false;
+    const response = await handleRequest(createRequest(), { GIT_PROXY_PATH_TOKEN: invalidToken }, async () => {
+      fetchCalled = true;
+      return new Response("unexpected");
+    });
+
+    assert.equal(response.status, 500, invalidToken);
+    assert.equal(await response.text(), "Proxy path token is invalid", invalidToken);
+    assert.equal(fetchCalled, false, invalidToken);
+  }
 });
 
 test("returns 404 for an invalid route without forwarding", async () => {
@@ -92,14 +127,33 @@ test("rewrites an allowed GitHub redirect back through the Worker", async () => 
   const response = await handleRequest(createRequest(), ENV, async () => {
     return new Response(null, {
       status: 301,
-      headers: { location: "https://github.com/kyzooghost/repo.git/" },
+      headers: {
+        location: "https://github.com/kyzooghost/repo.git/?ref=redirect&attempt=2",
+      },
     });
   });
 
   assert.equal(response.status, 301);
   assert.equal(
     response.headers.get("location"),
-    "https://git-proxy.test.workers.dev/git/test-token/repo.git/",
+    "https://git-proxy.test.workers.dev/git/test-token/repo.git/?ref=redirect&attempt=2",
+  );
+});
+
+test("rewrites redirect locations to HTTPS for an HTTP-origin request", async () => {
+  const response = rewriteRedirectResponse(
+    new Response(null, {
+      status: 302,
+      headers: { location: "https://github.com/kyzooghost/repo.git/?ref=redirect" },
+    }),
+    createRequest("http://git-proxy.test.workers.dev/git/test-token/repo.git"),
+    PATH_TOKEN,
+  );
+
+  assert.equal(response.status, 302);
+  assert.equal(
+    response.headers.get("location"),
+    "https://git-proxy.test.workers.dev/git/test-token/repo.git/?ref=redirect",
   );
 });
 
@@ -177,10 +231,18 @@ test("forwards Git authentication and protocol headers while stripping proxy met
       "git-protocol": "version=2",
       accept: "application/x-git-upload-pack-advertisement",
       "content-type": "application/x-git-upload-pack-request",
+      "user-agent": "git/2.45.0",
+      connection: "x-remove, x-cloud-meta",
+      "x-remove": "remove-me",
+      "x-cloud-meta": "remove-me",
       cookie: "session=secret",
       host: "client.example",
       "x-forwarded-for": "198.51.100.10",
       "cf-ray": "ray-id",
+      "cdn-loop": "cloudflare; subrequest=1",
+      "cf-ew-via": "edge-worker",
+      "cf-worker": "worker-name",
+      "cf-connecting-o2o": "true",
       "proxy-authorization": "Basic proxy-secret",
     },
   });
@@ -202,10 +264,18 @@ test("forwards Git authentication and protocol headers while stripping proxy met
     upstreamRequest.headers.get("content-type"),
     "application/x-git-upload-pack-request",
   );
+  assert.equal(upstreamRequest.headers.get("user-agent"), "git/2.45.0");
   assert.equal(upstreamRequest.headers.get("host"), "github.com");
+  assert.equal(upstreamRequest.headers.has("connection"), false);
+  assert.equal(upstreamRequest.headers.has("x-remove"), false);
+  assert.equal(upstreamRequest.headers.has("x-cloud-meta"), false);
   assert.equal(upstreamRequest.headers.has("cookie"), false);
   assert.equal(upstreamRequest.headers.has("x-forwarded-for"), false);
   assert.equal(upstreamRequest.headers.has("cf-ray"), false);
+  assert.equal(upstreamRequest.headers.has("cdn-loop"), false);
+  assert.equal(upstreamRequest.headers.has("cf-ew-via"), false);
+  assert.equal(upstreamRequest.headers.has("cf-worker"), false);
+  assert.equal(upstreamRequest.headers.has("cf-connecting-o2o"), false);
   assert.equal(upstreamRequest.headers.has("proxy-authorization"), false);
 });
 

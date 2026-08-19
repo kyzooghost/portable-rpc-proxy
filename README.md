@@ -167,6 +167,8 @@ npx wrangler deploy \
 
 Routine code deployments preserve the existing `GIT_PROXY_PATH_TOKEN`. Rotate the secret only as an explicit operation; rotation revokes all clients, which must then update their Git URL rewrite.
 
+The path token must contain one or more ASCII characters from this URL-safe alphabet: `A-Z`, `a-z`, `0-9`, `_`, and `-`. The Worker rejects `%`, `?`, `#`, whitespace, dots, and other values so route matching and rewritten paths remain safe.
+
 Configure Git to rewrite the original GitHub HTTPS owner URL through the Worker:
 
 ```bash
@@ -179,7 +181,7 @@ The path token belongs in the Git rewrite URL and should be treated as a credent
 
 PATs remain client-side. Because the Worker terminates client HTTPS, Cloudflare is a trusted intermediary and can process client PATs in memory. The Worker does not store or log PATs, and the PAT is not a Worker secret, environment variable, repository file, or URL component.
 
-The initial deployment targets Workers Free. See the [current Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/) documentation because these limits can change. Cloudflare documents a 100,000-request daily Free quota and 10 ms CPU time per request; network wait does not count toward CPU time. Worker memory and request-body size are also bounded, with request-body limits depending on the Cloudflare account plan. HTTP requests have no fixed wall-clock duration limit while the client remains connected, but disconnects and runtime updates can interrupt long-running Git operations. These request-volume, CPU, memory, body-size, and duration constraints can limit large repositories, large pushes, or high-volume traffic.
+The initial deployment targets Workers Free. See the [current Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/) documentation because these limits can change. The current Workers Free limits are 100,000 requests per day, 10 ms CPU time per request, 128 MB memory, and a 100 MB request body. HTTP requests have no hard wall-time limit while the client remains connected, but runtime updates can still interrupt requests; network wait does not count toward CPU time. Move to Workers Paid when the Free quota, resource, or operational limits are exceeded. Use a non-Worker or TCP passthrough deployment when end-to-end TLS or unsupported transports are required.
 
 Supported and unsupported operations:
 

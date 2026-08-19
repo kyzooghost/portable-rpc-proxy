@@ -15,15 +15,26 @@ const UPSTREAM = Object.freeze({
 
 const ALLOWED_METHODS = new Set(["GET", "HEAD", "POST"]);
 const ALLOW_HEADER = "GET, HEAD, POST";
+const PATH_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+const RESPONSE_TEXT = Object.freeze({
+  badRequest: "Bad request",
+  invalidPathToken: "Proxy path token is invalid",
+  missingPathToken: "Proxy path token is not configured",
+});
 
 const REQUEST_HEADERS_TO_STRIP = Object.freeze([
+  HEADER_NAMES.cdnLoop,
+  HEADER_NAMES.cfConnectingO2o,
   HEADER_NAMES.cfConnectingIp,
   HEADER_NAMES.cfConnectingIpv6,
   HEADER_NAMES.cfContainerTargetPort,
+  HEADER_NAMES.cfEwVia,
   HEADER_NAMES.cfIpCountry,
   HEADER_NAMES.cfPseudoIpv4,
   HEADER_NAMES.cfRay,
   HEADER_NAMES.cfVisitor,
+  HEADER_NAMES.cfWorker,
   HEADER_NAMES.connection,
   HEADER_NAMES.contentLength,
   HEADER_NAMES.cookie,
@@ -67,9 +78,20 @@ export function buildUpstreamUrl(requestUrl, repositoryPath) {
 
 export function buildForwardHeaders(requestHeaders) {
   const headers = new Headers(requestHeaders);
+  const connectionHeader = headers.get(HEADER_NAMES.connection);
+
   for (const name of REQUEST_HEADERS_TO_STRIP) {
     headers.delete(name);
   }
+
+  for (const headerName of connectionHeader?.split(",") ?? []) {
+    const strippedHeaderName = headerName.trim().toLowerCase();
+
+    if (strippedHeaderName.length > 0) {
+      headers.delete(strippedHeaderName);
+    }
+  }
+
   headers.set("host", "github.com");
   return headers;
 }
@@ -110,6 +132,7 @@ export function rewriteRedirectResponse(response, request, pathToken) {
   }
 
   const workerUrl = new URL(request.url);
+  workerUrl.protocol = "https:";
   workerUrl.pathname = `/git/${pathToken}${target.pathname.slice("/kyzooghost".length)}`;
   workerUrl.search = target.search;
 
@@ -123,10 +146,21 @@ export function rewriteRedirectResponse(response, request, pathToken) {
 }
 
 export async function handleRequest(request, env, fetchImpl = fetch) {
-  const pathToken = getRequiredEnv(env, ENV_KEYS.pathToken);
-  if (!pathToken) {
-    return new Response("Proxy path token is not configured", { status: 500 });
+  const requestUrl = new URL(request.url);
+  if (requestUrl.protocol !== "https:") {
+    return new Response(RESPONSE_TEXT.badRequest, { status: 400 });
   }
+
+  const configuredPathToken = getRequiredEnv(env, ENV_KEYS.pathToken);
+  if (!configuredPathToken) {
+    return new Response(RESPONSE_TEXT.missingPathToken, { status: 500 });
+  }
+
+  if (!PATH_TOKEN_PATTERN.test(configuredPathToken)) {
+    return new Response(RESPONSE_TEXT.invalidPathToken, { status: 500 });
+  }
+
+  const pathToken = configuredPathToken;
 
   if (!ALLOWED_METHODS.has(request.method)) {
     return new Response("Method not allowed", {
@@ -135,7 +169,6 @@ export async function handleRequest(request, env, fetchImpl = fetch) {
     });
   }
 
-  const requestUrl = new URL(request.url);
   const routePrefix = expectedRoutePrefix(pathToken);
   if (!requestUrl.pathname.startsWith(routePrefix)) {
     return notFoundResponse();
