@@ -17,6 +17,7 @@ The first version supports Git transport only. It does not proxy the GitHub API 
 The implementation supports:
 
 - `git clone`, `git fetch`, `git pull`, and `git push` over HTTPS.
+- Public and private repositories, when Git supplies valid GitHub credentials through a PAT or existing credential helper.
 - `gh repo clone` when the repository is supplied as an explicit HTTPS URL and the Git URL rewrite is configured.
 - Git smart HTTP query parameters such as `service=git-upload-pack` and `service=git-receive-pack`.
 
@@ -51,6 +52,8 @@ gh repo clone https://github.com/kyzooghost/<repository>.git
 ```
 
 The path token is a client credential. It must remain uncommitted and must not appear in logs or test output.
+
+The first version uses one shared path token for all `kyzooghost/*` repositories. Possession of the token grants Git transport access to the fixed owner scope. Rotating the token therefore revokes all clients together. Per-repository tokens are deferred because they would require separate client rewrites, secret management, and deployment coordination.
 
 ## Architecture
 
@@ -187,6 +190,10 @@ npm run dry-run:git-proxy
 
 The deployment documentation must warn that the token is embedded in the Git rewrite URL and should be treated as a credential.
 
+The first deployment targets Workers Free for trial use. Documentation must state the applicable request-count, CPU, memory, request-body, and duration limits, and explain when Workers Paid or a non-Worker deployment is required.
+
+Normal code deployments preserve the existing `GIT_PROXY_PATH_TOKEN`. Token rotation is an explicit operation that revokes all clients and requires them to update their Git URL rewrite. Deployment instructions must not generate a new token implicitly during routine Worker updates.
+
 ## Verification
 
 Run these local checks:
@@ -209,7 +216,9 @@ git ls-remote https://github.com/kyzooghost/<repository>.git
 gh repo clone https://github.com/kyzooghost/<repository>.git
 ```
 
-Private repository tests must use credentials supplied through an existing Git credential helper or PAT configuration. The Worker does not implement GitHub OAuth.
+Private repository tests must use credentials supplied through an existing Git credential helper or PAT configuration for the rewritten proxy hostname. The documentation must not assume that a credential stored only for `github.com` will be reused after URL rewriting. The Worker does not implement GitHub OAuth.
+
+The client sends the GitHub PAT in the HTTPS `Authorization` header. The PAT is not stored as a Cloudflare secret, Worker environment variable, repository file, or URL component. The Worker forwards the header to GitHub and must not log it. Because the Worker terminates client HTTPS at Cloudflare, Cloudflare remains part of the trust boundary and can technically process the PAT in transit. Users who cannot accept that trust boundary must use a TLS/TCP passthrough design instead of this Worker.
 
 ## PR documentation
 
@@ -238,3 +247,33 @@ The PR description must also state that GitHub API commands require a separate A
 - Do not modify the existing RPC or X proxy behavior.
 - Do not add GitHub OAuth or API credential management.
 - Do not claim compatibility with Git LFS or submodules without separate tests.
+
+## Grill ledger
+
+### Human-owned decisions
+
+- Use one shared path token for all `kyzooghost/*` repositories in the first version.
+- Support private repositories by forwarding Git authentication headers; GitHub OAuth remains outside the Worker.
+- Keep GitHub PATs on clients and send them in the HTTPS `Authorization` header; do not store PATs in Cloudflare.
+- Accept Cloudflare as a trusted intermediary for private Git requests; the Worker may process client PATs in memory but must not persist or log them.
+- Target Workers Free for the initial deployment and smoke test.
+- Preserve the path token across routine deployments; rotate it only through an explicit secret update.
+- Configure private Git credentials for the rewritten proxy hostname rather than relying on a GitHub-only credential entry.
+
+### Agent-owned decisions
+
+- Keep the upstream host and repository owner fixed in code to prevent open-proxy behavior.
+- Use the existing `workers_dev = true` convention for the initial trial host unless deployment requirements require a custom domain.
+- Fail closed on unsupported redirects rather than exposing a direct GitHub bypass.
+
+### Deferred implementation decisions
+
+- Exact path parsing, URL encoding, and redirect-rewrite helper structure.
+- Unit-test fixture names and mock-fetch implementation.
+
+### Residual risks
+
+- A leaked shared token grants access to every repository in the fixed owner scope until rotation.
+- Private repository access depends on the client credential helper or PAT being associated correctly with the rewritten proxy URL.
+- Cloudflare is in the trust boundary for client-sent PATs because the Worker terminates client HTTPS.
+- Workers Free limits may reject high-volume usage or large Git pushes; upgrade or change deployment path if trial traffic exceeds those limits.
