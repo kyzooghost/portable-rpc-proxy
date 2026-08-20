@@ -8,10 +8,12 @@
     "deploy:containers": "wrangler deploy --config wrangler.containers.example.toml",
     "deploy:x-proxy": "wrangler deploy --config wrangler.x-proxy.toml",
     "deploy:git-proxy": "wrangler deploy --config wrangler.git-proxy.example.toml",
+    "deploy:gh-api-proxy": "wrangler deploy --config wrangler.gh-api-proxy.example.toml",
     "dry-run:worker:free": "wrangler deploy --dry-run --config wrangler.free.example.toml",
     "dry-run:containers": "wrangler deploy --dry-run --config wrangler.containers.example.toml",
     "dry-run:x-proxy": "wrangler deploy --dry-run --config wrangler.x-proxy.toml",
-    "dry-run:git-proxy": "wrangler deploy --dry-run --config wrangler.git-proxy.example.toml"
+    "dry-run:git-proxy": "wrangler deploy --dry-run --config wrangler.git-proxy.example.toml",
+    "dry-run:gh-api-proxy": "wrangler deploy --dry-run --config wrangler.gh-api-proxy.example.toml"
   },
   "dependencies": {
     "@cloudflare/containers": "0.3.3"

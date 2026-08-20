@@ -19,6 +19,7 @@ export const HEADER_NAMES = Object.freeze({
   keepAlive: "keep-alive",
   proxyAuthenticate: "proxy-authenticate",
   proxyAuthorization: "proxy-authorization",
+  secGithubAllowedEnterprise: "sec-github-allowed-enterprise",
   te: "te",
   trailer: "trailer",
   transferEncoding: "transfer-encoding",

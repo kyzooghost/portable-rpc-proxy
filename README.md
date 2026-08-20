@@ -198,7 +198,7 @@ Supported and unsupported operations:
 | `gh repo create` | Not supported |
 | SSH remotes, `git://`, Git LFS, submodules | Not supported initially |
 
-The Worker does not proxy `api.github.com`. GitHub API support would require a separate API proxy and is outside this change. SSH remotes, `git://`, Git LFS, and submodules are not supported initially.
+The Worker does not proxy `api.github.com`. Use the separate [GitHub CLI API Worker](#github-cli-api-worker) for supported REST and GraphQL API traffic. SSH remotes, `git://`, Git LFS, and submodules are not supported initially.
 
 After deployment and rewrite configuration, run smoke tests with the original GitHub HTTPS URLs:
 
@@ -208,6 +208,94 @@ gh repo clone https://github.com/kyzooghost/example-repository.git
 ```
 
 Both commands use the original URL shown above; the global rewrite sends the requests through the Worker.
+
+## GitHub CLI API Worker
+
+This path deploys `cloudflare/gh-api-proxy-worker.mjs` as a separate Cloudflare Worker for GitHub REST and GraphQL API traffic. The fixed Worker hostname is:
+
+```text
+https://gh-api-proxy.sandbox-worker.workers.dev
+```
+
+Deploy the API Worker with no PAT, route token, or Worker secret:
+
+```sh
+npm run deploy:gh-api-proxy
+```
+
+The Worker accepts GitHub CLI custom-host requests under `/api/v3/` and maps them only to `https://api.github.com`. Every request must include a client-supplied `Authorization` header. PATs stay on the client, are not stored or logged by the Worker, and are never configured as Worker secrets. Cloudflare is a trusted intermediary for these PAT-bearing HTTPS requests. This deployment intentionally routes authorized GitHub API requests outside the enterprise network path.
+
+### Local `gh-proxy` setup
+
+On macOS, save the `kyzooghost` PAT in Keychain once. The prompt reads the PAT without putting it in shell history:
+
+```sh
+read -r -s -p "GitHub PAT: " GH_PAT
+printf '\n'
+security add-generic-password \
+  -a "$USER" \
+  -s "gh-api-proxy/kyzooghost" \
+  -w "$GH_PAT" \
+  -U
+unset GH_PAT
+```
+
+Define this local-only shell function in your shell startup file:
+
+```sh
+gh-proxy() {
+  local pat="${GH_ENTERPRISE_TOKEN:-}"
+  local exit_code
+
+  if [ -z "$pat" ]; then
+    pat="$(security find-generic-password \
+      -a "$USER" \
+      -s "gh-api-proxy/kyzooghost" \
+      -w)" || return 1
+  fi
+
+  GH_HOST="gh-api-proxy.sandbox-worker.workers.dev" \
+  GH_ENTERPRISE_TOKEN="$pat" \
+  gh "$@"
+  exit_code=$?
+  unset pat
+  return "$exit_code"
+}
+```
+
+The function is `kyzooghost`-only. Direct `gh` remains unchanged for the other profile, and direct commands do not use this Worker. The `GH_ENTERPRISE_TOKEN` environment override is temporary, must stay client-side, and must not be committed. Native `gh auth login` and `gh auth switch` manage local GitHub CLI profiles; they are not routed by this wrapper.
+
+Use the wrapper for API-backed commands:
+
+```sh
+gh-proxy api user
+gh-proxy api graphql -f query='query { viewer { login } }'
+gh-proxy pr list -R kyzooghost/xrep
+gh-proxy issue list -R kyzooghost/xrep
+gh-proxy repo view kyzooghost/xrep
+```
+
+Supported command boundaries for the API Worker are:
+
+| Command | Status |
+|---|---|
+| `gh-proxy api` REST endpoints | Supported |
+| `gh-proxy api graphql` | Supported |
+| `gh-proxy pr` | Supported |
+| `gh-proxy issue` | Supported |
+| `gh-proxy repo view` | Supported |
+| `gh-proxy repo create` | Supported; do not run automatically because it creates external GitHub state |
+| Direct `gh`, `gh auth login`, `gh auth switch` | Not routed by this wrapper |
+
+The `gh repo create` command is supported through the API Worker when invoked as `gh-proxy repo create`; do not run it in automated smoke tests because it creates external GitHub state.
+
+Regular Git clone, fetch, pull, and push continue using the existing Git-over-HTTPS Worker.
+
+The API Worker supports only `api.github.com` REST and GraphQL traffic. It does not proxy `uploads.github.com`, package hosts, GitHub web pages, SSH, `git://`, Git LFS, or submodules. It also does not route arbitrary direct `gh` commands or native account-management commands.
+
+The initial deployment uses Workers Free. See the [current Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/) documentation because these limits can change. The current Workers Free limits are 100,000 requests per day, 10 ms CPU time per request, 128 MB memory, and a 100 MB request body. HTTP requests have no hard wall-time limit while the client remains connected, but runtime updates can still interrupt requests; network wait for `fetch()` does not count toward CPU time.
+
+Any valid PAT can consume the Worker quota. The initial deployment has no stateful per-token limiter. Use Workers Paid or add Cloudflare rate limiting if quota, abuse, or per-token controls require escalation. Use a non-Worker or TCP passthrough deployment when end-to-end TLS or unsupported transports are required.
 
 ## Cloudflare Containers Paid
 
